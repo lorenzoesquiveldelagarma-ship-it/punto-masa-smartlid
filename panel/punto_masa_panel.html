@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Punto Masa</title>
+<script src="https://unpkg.com/mqtt@5/dist/mqtt.min.js"></script>
+<style>
+  :root {
+    --bg: #faf8f4; --fg: #26221d; --dim: #8a8276; --line: #e6e0d6;
+    --masa: #ecd9b0; --masa-edge: #c9ae78; --acc: #c46d1f; --ok: #3d8a4f; --bad: #c2412d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #171512; --fg: #eee8dd; --dim: #8f877b; --line: #2d2924;
+            --masa: #6b5a3a; --masa-edge: #9c8456; --acc: #e08a3c; --ok: #6cbf7e; --bad: #e0705d; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 880px; margin: 0 auto; padding: 24px 20px 48px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 20px; margin: 0; font-weight: 600; }
+  .status { font-size: 13px; color: var(--dim); display: flex; align-items: center; gap: 6px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); display: inline-block; }
+  .dot.on { background: var(--ok); } .dot.off { background: var(--bad); }
+
+  .hero { display: grid; grid-template-columns: 120px 1fr; gap: 28px; align-items: center;
+          margin: 28px 0 8px; }
+  .label { color: var(--dim); font-size: 13px; }
+  .big { font-size: 64px; font-weight: 600; line-height: 1; color: var(--acc); font-variant-numeric: tabular-nums; }
+  .sub { font-size: 17px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  .phase { margin-top: 10px; font-size: 14px; }
+  .phase b { font-weight: 600; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+          border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 24px 0; }
+  .cell { padding: 14px 4px; }
+  .cell .v { font-size: 22px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .cell .v small { font-size: 13px; color: var(--dim); font-weight: 400; margin-left: 2px; }
+  .bad { color: var(--bad); } .ok { color: var(--ok); }
+
+  .chart-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .chart-head h2 { font-size: 15px; margin: 0; font-weight: 600; }
+  .ranges button { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 6px;
+                   padding: 3px 10px; font: inherit; font-size: 13px; cursor: pointer; margin-left: 4px; }
+  .ranges button.sel { color: var(--fg); border-color: var(--dim); }
+  .chart-wrap { position: relative; margin-top: 10px; }
+  canvas { width: 100%; height: 240px; display: block; }
+  .tip { position: absolute; pointer-events: none; background: var(--fg); color: var(--bg); font-size: 12px;
+         padding: 4px 8px; border-radius: 5px; white-space: nowrap; display: none; transform: translate(-50%, -110%); }
+  .empty { color: var(--dim); font-size: 14px; padding: 40px 0; text-align: center; }
+
+  details { margin-top: 32px; color: var(--dim); font-size: 13px; }
+  summary { cursor: pointer; }
+  .cfg { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; align-items: end; }
+  .cfg label { display: flex; flex-direction: column; gap: 3px; }
+  .cfg input { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px;
+               background: transparent; color: var(--fg); width: 150px; }
+  .cfg button { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--dim);
+                background: transparent; color: var(--fg); cursor: pointer; }
+  @media (max-width: 520px) {
+    .hero { grid-template-columns: 84px 1fr; gap: 18px; }
+    .big { font-size: 48px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Punto Masa</h1>
+    <div class="status"><span id="dot" class="dot"></span><span id="conn">Conectando...</span></div>
+  </header>
+
+  <section class="hero">
+    <svg id="jar" viewBox="0 0 120 170" width="100%" aria-label="Nivel de la masa en el frasco">
+      <rect x="18" y="4" width="84" height="10" rx="3" fill="none" stroke="var(--dim)" stroke-width="2"/>
+      <rect id="jarBody" x="10" y="18" width="100" height="148" rx="12" fill="none" stroke="var(--dim)" stroke-width="2"/>
+      <clipPath id="jarClip"><rect x="12" y="20" width="96" height="144" rx="10"/></clipPath>
+      <g clip-path="url(#jarClip)">
+        <rect id="masa" x="12" y="164" width="96" height="0" fill="var(--masa)"/>
+        <line id="masaTop" x1="12" x2="108" y1="164" y2="164" stroke="var(--masa-edge)" stroke-width="2"/>
+      </g>
+      <line id="baseLine" x1="4" x2="116" y1="164" y2="164" stroke="var(--acc)" stroke-width="2" stroke-dasharray="5 4" opacity="0"/>
+    </svg>
+    <div>
+      <div class="label">Crecimiento desde que la alimentaste</div>
+      <div class="big" id="rise">--</div>
+      <div class="sub" id="height">Esperando datos</div>
+      <div class="phase" id="phase"></div>
+    </div>
+  </section>
+
+  <section class="grid">
+    <div class="cell"><div class="label">Temperatura</div><div class="v" id="temp">--</div></div>
+    <div class="cell"><div class="label">Humedad</div><div class="v" id="hum">--</div></div>
+    <div class="cell"><div class="label">Presión</div><div class="v" id="pres">--</div></div>
+    <div class="cell"><div class="label">Pila</div><div class="v" id="bat">--</div></div>
+    <div class="cell"><div class="label">WiFi</div><div class="v" id="wifi">--</div></div>
+    <div class="cell"><div class="label">Última medición</div><div class="v" id="ago">--</div></div>
+  </section>
+
+  <section>
+    <div class="chart-head">
+      <h2>Historial</h2>
+      <div class="ranges">
+        <button data-h="6">6 h</button><button data-h="24" class="sel">24 h</button><button data-h="72">3 días</button>
+      </div>
+    </div>
+    <div class="chart-wrap">
+      <canvas id="chart"></canvas>
+      <div class="tip" id="tip"></div>
+      <div class="empty" id="empty">El historial se va llenando con cada medición mientras esta página esté abierta.</div>
+    </div>
+  </section>
+
+  <details>
+    <summary>Conexión</summary>
+    <div class="cfg">
+      <label>Servidor<input id="cfgHost"></label>
+      <label>Puerto WebSocket<input id="cfgPort" type="number"></label>
+      <label>Frasco<input id="cfgJar"></label>
+      <button id="cfgSave">Conectar</button>
+      <button id="cfgClear">Borrar historial</button>
+      <button id="cfgDemo">Modo demostración</button>
+    </div>
+  </details>
+</main>
+
+<script>
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+};
+const cfg = Object.assign({
+  host: location.hostname || "localhost",
+  port: 9001,
+  jar: "masamadre"
+}, LS.get("pm_cfg", {}));
+
+let history = LS.get("pm_hist", []);        // [{t, rise, h, temp, hum}]
+let last = LS.get("pm_last", null);         // ultimo JSON recibido con hora
+let usable = LS.get("pm_usable", 145);
+let charging = null;
+let rangeH = 24;
+let client = null;
+const $ = id => document.getElementById(id);
+
+function fmt(n, d = 0) { return (n === null || n === undefined || isNaN(n)) ? "--" : Number(n).toFixed(d); }
+function sign(n) { return n > 0 ? "+" : ""; }
+function agoText(ms) {
+  const m = Math.round(ms / 60000);
+  if (m < 1) return "ahora";
+  if (m < 60) return "hace " + m + " min";
+  const h = Math.floor(m / 60), r = m % 60;
+  return "hace " + h + " h" + (r ? " " + r + " min" : "");
+}
+
+function render() {
+  if (!last) return;
+  const d = last.d;
+  const hasH = d.height_from_bottom_mm >= 0;
+  $("rise").textContent = (d.baseline_set && hasH) ? sign(d.rise_pct) + fmt(d.rise_pct) + "%" : "--";
+  $("height").textContent = hasH
+    ? fmt(d.height_from_bottom_mm) + " mm de masa" + (d.baseline_set ? "  (" + sign(d.rise_from_start_mm) + fmt(d.rise_from_start_mm) + " mm)" : "")
+    : "Sin lectura del sensor";
+
+  // Frasco
+  const top = 164, full = 144, u = Math.max(usable, 10);
+  const hpx = hasH ? Math.min(full, Math.max(0, d.height_from_bottom_mm * full / u)) : 0;
+  $("masa").setAttribute("y", top - hpx); $("masa").setAttribute("height", hpx);
+  $("masaTop").setAttribute("y1", top - hpx); $("masaTop").setAttribute("y2", top - hpx);
+  if (d.initial_height_from_bottom_mm > 0) {
+    const b = top - Math.min(full, d.initial_height_from_bottom_mm * full / u);
+    $("baseLine").setAttribute("y1", b); $("baseLine").setAttribute("y2", b); $("baseLine").setAttribute("opacity", 1);
+  } else $("baseLine").setAttribute("opacity", 0);
+
+  // Fase: subiendo, en el pico, bajando
+  // Solo la alimentacion actual: el tramo final con la misma linea base
+  const since = [];
+  for (let i = history.length - 1; i >= 0 && history[i].base === d.initial_height_from_bottom_mm; i--) {
+    if (history[i].rise !== null) since.unshift(history[i]);
+  }
+  let phase = "";
+  if (d.baseline_set && since.length >= 2) {
+    const peak = since.reduce((a, b) => b.rise > a.rise ? b : a);
+    const prev = since[since.length - 2].rise, now = since[since.length - 1].rise;
+    if (peak.rise - now >= 5 && peak.rise >= 10) {
+      phase = "<b>Bajando.</b> Llegó a su pico de " + sign(peak.rise) + fmt(peak.rise) + "% " + agoText(Date.now() - peak.t) + ".";
+    } else if (now - prev >= 1) {
+      phase = "<b>Subiendo.</b> Pico hasta ahora: " + sign(peak.rise) + fmt(peak.rise) + "%.";
+    } else if (peak.rise >= 10) {
+      phase = "<b>Cerca del pico.</b> Ya casi no sube.";
+    } else {
+      phase = "<b>Estable.</b>";
+    }
+  }
+  $("phase").innerHTML = phase;
+
+  $("temp").innerHTML = isNaN(d.temperature_c) ? "--" : fmt(d.temperature_c, 1) + "<small>°C</small>";
+  $("hum").innerHTML = isNaN(d.humidity_pct) ? "--" : fmt(d.humidity_pct) + "<small>%</small>";
+  $("pres").innerHTML = isNaN(d.pressure_hpa) ? "--" : fmt(d.pressure_hpa) + "<small>hPa</small>";
+
+  const v = d.voltage_v, cs = charging || d.charging;
+  const batEl = $("bat");
+  batEl.className = "v";
+  if (cs === "charging") { batEl.innerHTML = fmt(v, 2) + "<small>V cargando</small>"; batEl.classList.add("ok"); }
+  else if (cs === "full") { batEl.innerHTML = fmt(v, 2) + "<small>V llena</small>"; batEl.classList.add("ok"); }
+  else if (!(v >= 2.5)) { batEl.innerHTML = "USB"; }
+  else { batEl.innerHTML = fmt(v, 2) + "<small>V</small>"; if (v < 3.6) batEl.classList.add("bad"); }
+
+  const r = d.wifi_rssi_dbm;
+  $("wifi").innerHTML = (r ? r : "--") + "<small>dBm</small>";
+  $("wifi").className = "v" + (r && r < -75 ? " bad" : "");
+  tick();
+  drawChart();
+}
+
+function tick() {
+  if (!last) return;
+  const age = Date.now() - last.t;
+  $("ago").textContent = agoText(age);
+  $("ago").className = "v" + (age > 25 * 60000 ? " bad" : "");
+}
+
+function addMeasurement(d, retained) {
+  const sig = [d.boot_count, d.surface_distance_mm, d.temperature_c, d.humidity_pct, d.cycle_ms].join("|");
+  if (last && last.sig === sig) { last.d = d; render(); return; }  // mensaje retenido repetido
+  const t = Date.now();
+  last = { t, d, sig };
+  LS.set("pm_last", last);
+  history.push({
+    t,
+    rise: (d.baseline_set && d.height_from_bottom_mm >= 0) ? d.rise_pct : null,
+    h: d.height_from_bottom_mm,
+    base: d.initial_height_from_bottom_mm,
+    temp: d.temperature_c
+  });
+  const cutoff = t - 14 * 24 * 3600e3;
+  history = history.filter(p => p.t >= cutoff);
+  LS.set("pm_hist", history);
+  render();
+}
+
+// --- Grafica ---
+const cv = $("chart"), ctx = cv.getContext("2d");
+let pts = [];
+function css(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+function drawChart() {
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const now = Date.now(), t0 = now - rangeH * 3600e3;
+  const data = history.filter(p => p.t >= t0 && p.rise !== null);
+  $("empty").style.display = data.length ? "none" : "block";
+  pts = [];
+  if (!data.length) return;
+
+  const L = 40, R = 40, T = 10, B = 24;
+  let ymax = Math.max(20, ...data.map(p => p.rise)); ymax = Math.ceil(ymax / 20) * 20;
+  let ymin = Math.min(0, ...data.map(p => p.rise)); ymin = Math.floor(ymin / 20) * 20;
+  const temps = data.map(p => p.temp).filter(x => !isNaN(x));
+  let tmin = Math.floor(Math.min(...temps) - 1), tmax = Math.ceil(Math.max(...temps) + 1);
+  const X = t => L + (t - t0) / (now - t0) * (W - L - R);
+  const Y = v => T + (1 - (v - ymin) / (ymax - ymin)) * (H - T - B);
+  const YT = v => T + (1 - (v - tmin) / (tmax - tmin)) * (H - T - B);
+
+  ctx.font = "11px -apple-system, sans-serif";
+  ctx.strokeStyle = css("--line"); ctx.fillStyle = css("--dim"); ctx.lineWidth = 1;
+  for (let v = ymin; v <= ymax; v += 20) {
+    ctx.beginPath(); ctx.moveTo(L, Y(v)); ctx.lineTo(W - R, Y(v)); ctx.stroke();
+    ctx.textAlign = "right"; ctx.fillText(v + "%", L - 6, Y(v) + 4);
+  }
+  if (temps.length) {
+    ctx.textAlign = "left";
+    ctx.fillText(tmax + "°", W - R + 6, T + 8); ctx.fillText(tmin + "°", W - R + 6, H - B);
+  }
+  const stepH = rangeH <= 6 ? 1 : rangeH <= 24 ? 4 : 12;
+  ctx.textAlign = "center";
+  const first = new Date(t0); first.setMinutes(0, 0, 0);
+  for (let t = first.getTime(); t <= now; t += 3600e3) {
+    const dt = new Date(t);
+    if (t < t0 || dt.getHours() % stepH) continue;
+    ctx.fillText(rangeH > 24 && dt.getHours() === 0 ? dt.getDate() + "/" + (dt.getMonth() + 1) : dt.getHours() + ":00", X(t), H - 6);
+  }
+
+  // Temperatura (linea delgada)
+  if (temps.length > 1) {
+    ctx.strokeStyle = css("--dim"); ctx.globalAlpha = 0.5; ctx.lineWidth = 1; ctx.beginPath();
+    data.filter(p => !isNaN(p.temp)).forEach((p, i) => i ? ctx.lineTo(X(p.t), YT(p.temp)) : ctx.moveTo(X(p.t), YT(p.temp)));
+    ctx.stroke(); ctx.globalAlpha = 1;
+  }
+  // Crecimiento; se corta cuando cambia la alimentacion (nueva linea base)
+  ctx.strokeStyle = css("--acc"); ctx.lineWidth = 2.2; ctx.lineJoin = "round"; ctx.beginPath();
+  let prevBase = null;
+  data.forEach(p => {
+    const x = X(p.t), y = Y(p.rise);
+    if (p.base !== prevBase) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    prevBase = p.base;
+    pts.push({ x, y, p });
+  });
+  ctx.stroke();
+  ctx.fillStyle = css("--acc");
+  pts.forEach(q => { ctx.beginPath(); ctx.arc(q.x, q.y, data.length < 60 ? 2.5 : 1.2, 0, 7); ctx.fill(); });
+}
+
+cv.addEventListener("mousemove", e => {
+  const r = cv.getBoundingClientRect(), mx = e.clientX - r.left;
+  if (!pts.length) return;
+  const q = pts.reduce((a, b) => Math.abs(b.x - mx) < Math.abs(a.x - mx) ? b : a);
+  const tip = $("tip"), d = new Date(q.p.t);
+  tip.textContent = d.getHours() + ":" + String(d.getMinutes()).padStart(2, "0") + "  " + sign(q.p.rise) + fmt(q.p.rise) + "%  ·  " + fmt(q.p.h) + " mm  ·  " + fmt(q.p.temp, 1) + "°C";
+  tip.style.left = q.x + "px"; tip.style.top = q.y + "px"; tip.style.display = "block";
+});
+cv.addEventListener("mouseleave", () => $("tip").style.display = "none");
+document.querySelectorAll(".ranges button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".ranges button").forEach(x => x.classList.remove("sel"));
+  b.classList.add("sel"); rangeH = +b.dataset.h; drawChart();
+});
+window.addEventListener("resize", drawChart);
+
+// --- MQTT ---
+function setConn(state, text) { $("dot").className = "dot " + state; $("conn").textContent = text; }
+function connect() {
+  if (client) { try { client.end(true); } catch (e) {} }
+  const base = "puntomasa/" + cfg.jar;
+  const url = "ws://" + cfg.host + ":" + cfg.port;
+  setConn("", "Conectando a " + cfg.host + "...");
+  client = mqtt.connect(url, { reconnectPeriod: 5000, connectTimeout: 8000 });
+  client.on("connect", () => {
+    setConn("on", "Conectado a " + cfg.host);
+    client.subscribe([base + "/json", base + "/config/usable_height_mm", base + "/device/charging"]);
+  });
+  client.on("close", () => setConn("off", "Sin conexión con " + cfg.host + ":" + cfg.port));
+  client.on("error", () => setConn("off", "Error de conexión"));
+  client.on("message", (topic, payload, packet) => {
+    const s = payload.toString();
+    if (topic.endsWith("/usable_height_mm")) { usable = +s || usable; LS.set("pm_usable", usable); render(); return; }
+    if (topic.endsWith("/device/charging")) { charging = s; render(); return; }
+    try { addMeasurement(JSON.parse(s), packet.retain); } catch (e) { console.warn("JSON invalido", e); }
+  });
+}
+
+$("cfgHost").value = cfg.host; $("cfgPort").value = cfg.port; $("cfgJar").value = cfg.jar;
+$("cfgSave").onclick = () => {
+  cfg.host = $("cfgHost").value.trim() || "localhost";
+  cfg.port = +$("cfgPort").value || 9001;
+  cfg.jar = $("cfgJar").value.trim() || "masamadre";
+  LS.set("pm_cfg", cfg); connect();
+};
+$("cfgClear").onclick = () => { history = []; LS.set("pm_hist", history); drawChart(); render(); };
+
+// --- Modo demostracion: 3 dias de datos ficticios, no toca el historial real ---
+const DEMO = new URLSearchParams(location.search).has("demo") || LS.get("pm_demo", false);
+$("cfgDemo").textContent = DEMO ? "Salir de la demostración" : "Modo demostración";
+$("cfgDemo").onclick = () => { LS.set("pm_demo", !DEMO); location.reload(); };
+
+function buildDemo() {
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const now = Date.now(), step = 10 * 60000, start = now - 3 * 24 * 3600e3;
+  // Alimentaciones a las 9:00 y 21:00
+  const feeds = [];
+  const d0 = new Date(start); d0.setHours(9, 0, 0, 0);
+  for (let t = d0.getTime() - 12 * 3600e3; t <= now; t += 12 * 3600e3) {
+    feeds.push({ t, base: 56 + Math.round(rnd() * 8), peak: 95 + rnd() * 35 });
+  }
+  const tempAt = t => {
+    const h = new Date(t).getHours() + new Date(t).getMinutes() / 60;
+    return 22.6 + 2.1 * Math.cos((h - 16) / 24 * 2 * Math.PI) + (rnd() - 0.5) * 0.25;
+  };
+  const out = [];
+  for (let t = start; t <= now; t += step) {
+    const f = feeds.filter(x => x.t <= t).pop();
+    if (!f) continue;
+    const temp = tempAt(t);
+    const tPeak = 6.5 * Math.pow(2, (24 - temp) / 8);         // horas al pico, mas lento con frio
+    const hrs = (t - f.t) / 3600e3;
+    let rise;
+    if (hrs < tPeak) { const x = hrs / tPeak; rise = f.peak * x * x * (3 - 2 * x); }
+    else rise = Math.max(f.peak * 0.45, f.peak - 5.5 * (hrs - tPeak));
+    rise = Math.max(0, rise + (rnd() - 0.5) * 2.5);
+    out.push({ t, rise: Math.round(rise * 10) / 10, h: Math.round(f.base * (1 + rise / 100)),
+               base: f.base, temp: Math.round(temp * 100) / 100 });
+  }
+  const p = out[out.length - 1];
+  const hrsTotal = (now - start) / 3600e3;
+  last = { t: now - 3 * 60000, sig: "demo", d: {
+    baseline_set: true, rise_pct: p.rise, height_from_bottom_mm: p.h,
+    initial_height_from_bottom_mm: p.base, rise_from_start_mm: p.h - p.base,
+    temperature_c: p.temp, humidity_pct: 52 + rnd() * 6, pressure_hpa: 774.2 + rnd() * 1.5,
+    voltage_v: 4.12 - 0.27 * (hrsTotal / 72), wifi_rssi_dbm: -61, charging: "none" } };
+  history = out;
+  usable = 145;
+}
+
+if (DEMO) {
+  buildDemo();
+  $("dot").className = "dot";
+  $("conn").textContent = "Datos de demostración";
+  render(); drawChart();
+} else {
+  render(); drawChart(); connect();
+}
+setInterval(tick, 30000);
+</script>
+</body>
+</html>
